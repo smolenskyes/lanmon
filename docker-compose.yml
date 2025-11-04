@@ -1,0 +1,135 @@
+version: '3.8'
+
+services:
+  # Database
+  postgres:
+    image: timescale/timescaledb:latest-pg14
+    container_name: lan-monitoring-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgresql/init:/docker-entrypoint-initdb.d
+      - ./postgresql/config/postgresql.conf:/etc/postgresql/postgresql.conf
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf
+    networks:
+      - lan-monitoring-network
+
+  # Message Broker
+  rabbitmq:
+    image: rabbitmq:3.11-management
+    container_name: lan-monitoring-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json
+    networks:
+      - lan-monitoring-network
+
+  # API Gateway
+  api-gateway:
+    build: ./api-gateway
+    container_name: lan-monitoring-api-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - METRICS_SERVICE_URL=http://metrics-service:8002
+      - NOTIFICATION_SERVICE_URL=http://notification-service:8003
+      - STORAGE_SERVICE_URL=http://storage-service:8004
+    depends_on:
+      - auth-service
+      - metrics-service
+      - notification-service
+      - storage-service
+    networks:
+      - lan-monitoring-network
+
+  # Auth Service
+  auth-service:
+    build: ./auth-service
+    container_name: lan-monitoring-auth-service
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_ALGORITHM=HS256
+      - JWT_EXPIRATION=3600
+    depends_on:
+      - postgres
+    networks:
+      - lan-monitoring-network
+
+  # Metrics Service
+  metrics-service:
+    build: ./metrics-service
+    container_name: lan-monitoring-metrics-service
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      - SNMP_COMMUNITY=${SNMP_COMMUNITY}
+    depends_on:
+      - postgres
+      - rabbitmq
+    networks:
+      - lan-monitoring-network
+
+  # Notification Service
+  notification-service:
+    build: ./notification-service
+    container_name: lan-monitoring-notification-service
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      - SMTP_SERVER=${SMTP_SERVER}
+      - SMTP_PORT=${SMTP_PORT}
+      - SMTP_USERNAME=${SMTP_USERNAME}
+      - SMTP_PASSWORD=${SMTP_PASSWORD}
+    depends_on:
+      - postgres
+      - rabbitmq
+    networks:
+      - lan-monitoring-network
+
+  # Storage Service
+  storage-service:
+    build: ./storage-service
+    container_name: lan-monitoring-storage-service
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - RABBITMQ_URL=amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+    depends_on:
+      - postgres
+      - rabbitmq
+    networks:
+      - lan-monitoring-network
+
+  # Frontend
+  frontend:
+    build: ./frontend
+    container_name: lan-monitoring-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_API_URL=http://localhost:8000
+    depends_on:
+      - api-gateway
+    networks:
+      - lan-monitoring-network
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+
+networks:
+  lan-monitoring-network:
+    driver: bridge
